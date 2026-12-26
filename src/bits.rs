@@ -29,28 +29,38 @@ impl<'a> Bits<'a> {
         }
     }
 
-    /// Serialize `Bits` into bytes.
-    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+    #[inline]
+    pub(crate) fn serialized_len(&self) -> usize {
         let start = (self.range.start / 8) as usize;
         let end = self.range.end.div_ceil(8) as usize;
-        let mut path = self.path[start..end].to_owned();
+        2 * std::mem::size_of::<BitsLen>() + (end - start)
+    }
+
+    pub(crate) fn write_bytes(&self, out: &mut Vec<u8>) {
+        let start = (self.range.start / 8) as usize;
+        let end = self.range.end.div_ceil(8) as usize;
+        out.extend_from_slice(&self.range.start.to_be_bytes());
+        out.extend_from_slice(&self.range.end.to_be_bytes());
+        let path_offset = out.len();
+        out.extend_from_slice(&self.path[start..end]);
         let r = (self.range.start % 8) as u8;
         if r != 0 {
             let mask = 0xffu8 >> r;
-            path[0] &= mask;
+            out[path_offset] &= mask;
         }
         let r = (self.range.end % 8) as u8;
         if r != 0 {
             let mask = 0xffu8 << (8 - r);
-            let last = path.len() - 1;
-            path[last] &= mask;
+            let last = out.len() - 1;
+            out[last] &= mask;
         }
-        Ok([
-            &self.range.start.to_be_bytes(),
-            &self.range.end.to_be_bytes(),
-            &path[..],
-        ]
-        .concat())
+    }
+
+    /// Serialize `Bits` into bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.serialized_len());
+        self.write_bytes(&mut out);
+        Ok(out)
     }
 
     /// Get the very first bit.

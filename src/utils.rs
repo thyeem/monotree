@@ -129,16 +129,115 @@ where
     t.iter().map(|(i, _)| *i).collect()
 }
 
+#[inline]
+fn byte_at(bytes: &[u8], idx: usize) -> u8 {
+    bytes.get(idx).copied().unwrap_or(0)
+}
+
 /// Get length of the longest common prefix bits for the given two slices.
 pub fn len_lcp<T>(a: &[u8], m: &Range<T>, b: &[u8], n: &Range<T>) -> T
 where
     T: PrimInt + NumCast,
     Range<T>: Iterator<Item = T>,
 {
-    let count = (cast(0)..min!(m.end - m.start, n.end - n.start))
-        .take_while(|&i| bit(a, m.start + i) == bit(b, n.start + i))
-        .count();
-    cast(count)
+    if m.end <= m.start || n.end <= n.start {
+        return cast(0);
+    }
+
+    let max_bits = min!(m.end - m.start, n.end - n.start).to_usize().unwrap();
+    let a_start = m.start.to_usize().unwrap();
+    let b_start = n.start.to_usize().unwrap();
+
+    if (a_start & 7) == (b_start & 7) {
+        let mut matched = 0usize;
+        let rem = a_start & 7;
+        let mut ai = a_start >> 3;
+        let mut bi = b_start >> 3;
+
+        if rem != 0 {
+            let take = (8 - rem).min(max_bits);
+            let diff = (byte_at(a, ai) ^ byte_at(b, bi)) << rem;
+            let lz = diff.leading_zeros() as usize;
+            if lz < take {
+                return cast(lz);
+            }
+            matched = take;
+            if matched == max_bits {
+                return cast(matched);
+            }
+            ai += 1;
+            bi += 1;
+        }
+
+        while matched < max_bits && ai + 8 <= a.len() && bi + 8 <= b.len() {
+            let rem_bits = max_bits - matched;
+            let wa = u64::from_be_bytes(a[ai..ai + 8].try_into().unwrap());
+            let wb = u64::from_be_bytes(b[bi..bi + 8].try_into().unwrap());
+            let diff = wa ^ wb;
+            if rem_bits < 64 {
+                return cast(matched + (diff.leading_zeros() as usize).min(rem_bits));
+            }
+            if diff != 0 {
+                return cast(matched + diff.leading_zeros() as usize);
+            }
+            matched += 64;
+            ai += 8;
+            bi += 8;
+        }
+
+        while matched < max_bits {
+            if ai >= a.len() && bi >= b.len() {
+                return cast(max_bits);
+            }
+            let rem_bits = max_bits - matched;
+            let diff = byte_at(a, ai) ^ byte_at(b, bi);
+            if diff != 0 {
+                return cast(matched + (diff.leading_zeros() as usize).min(rem_bits));
+            }
+            if rem_bits <= 8 {
+                return cast(max_bits);
+            }
+            matched += 8;
+            ai += 1;
+            bi += 1;
+        }
+        return cast(matched);
+    }
+
+    let mut matched = 0usize;
+    while matched < max_bits {
+        let ap = a_start + matched;
+        let bp = b_start + matched;
+        let ai = ap >> 3;
+        let ao = ap & 7;
+        let bi = bp >> 3;
+        let bo = bp & 7;
+        let rem_bits = max_bits - matched;
+
+        if ai + 8 <= a.len() && bi + 8 <= b.len() {
+            let step = rem_bits.min(64 - ao.max(bo));
+            let wa = u64::from_be_bytes(a[ai..ai + 8].try_into().unwrap()) << ao;
+            let wb = u64::from_be_bytes(b[bi..bi + 8].try_into().unwrap()) << bo;
+            let lz = (wa ^ wb).leading_zeros() as usize;
+            if lz < step {
+                return cast(matched + lz);
+            }
+            matched += step;
+        } else {
+            if ai >= a.len() && bi >= b.len() {
+                return cast(max_bits);
+            }
+            let step = rem_bits.min(16 - ao.max(bo));
+            let wa = u16::from_be_bytes([byte_at(a, ai), byte_at(a, ai + 1)]) << ao;
+            let wb = u16::from_be_bytes([byte_at(b, bi), byte_at(b, bi + 1)]) << bo;
+            let lz = (wa ^ wb).leading_zeros() as usize;
+            if lz < step {
+                return cast(matched + lz);
+            }
+            matched += step;
+        }
+    }
+    cast(matched)
 }
 
 static BIT_MASKS: [u8; 8] = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01];
@@ -163,11 +262,11 @@ pub fn nbytes_across<T: PrimInt + NumCast>(start: T, end: T) -> T {
 }
 
 /// Convert big-endian bytes into base10 or decimal number.
+#[inline]
 pub fn bytes_to_int<T: PrimInt + NumCast>(bytes: &[u8]) -> T {
-    let l = bytes.len();
-    let sum = (0..l).fold(0, |sum, i| {
-        sum + (1 << ((l - i - 1) * 8)) * bytes[i] as usize
-    });
+    let sum = bytes
+        .iter()
+        .fold(0usize, |acc, &b| (acc << 8) | (b as usize));
     cast(sum)
 }
 
@@ -185,9 +284,10 @@ pub fn int_to_bytes(number: u64) -> Vec<u8> {
 }
 
 /// Convert a Vec slice of bit or `bool` into a number as `usize`.
+#[inline]
 pub fn bits_to_usize(bits: &[bool]) -> usize {
-    let l = bits.len();
-    (0..l).fold(0, |sum, i| sum + ((bits[i] as usize) << (l - 1 - i)))
+    bits.iter()
+        .fold(0usize, |acc, &b| (acc << 1) | (b as usize))
 }
 /// Convert a bytes slice into a Vec of bit.
 pub fn bytes_to_bits(bytes: &[u8]) -> Vec<bool> {
@@ -284,5 +384,106 @@ mod tests {
         assert_eq!(len_lcp(&sofia, &(0..3), &maria, &(5..9)), 0);
         assert_eq!(len_lcp(&sofia, &(2..9), &maria, &(18..30)), 5);
         assert_eq!(len_lcp(&sofia, &(20..30), &maria, &(3..15)), 4);
+    }
+
+    #[test]
+    fn test_len_lcp_bit_exact_parity() {
+        fn ref_len_lcp(a: &[u8], m: &Range<u16>, b: &[u8], n: &Range<u16>) -> u16 {
+            if m.end <= m.start || n.end <= n.start {
+                return 0;
+            }
+            let count = (0u16..min!(m.end - m.start, n.end - n.start))
+                .take_while(|&i| bit(a, m.start + i) == bit(b, n.start + i))
+                .count();
+            count as u16
+        }
+
+        // Sweep aligned, partial-byte, cross-offset unaligned, empty, and past-end ranges.
+        let mut st = 0x1234_5678_9ABC_DEF0u64;
+        let mut next_u64 = || {
+            st ^= st >> 12;
+            st ^= st << 25;
+            st ^= st >> 27;
+            st.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+
+        for len_a in [0usize, 1, 2, 7, 8, 9, 15, 16, 32] {
+            for len_b in [0usize, 1, 7, 8, 16, 32] {
+                let mut a = vec![0u8; len_a];
+                let mut b = vec![0u8; len_b];
+                for x in &mut a {
+                    *x = next_u64() as u8;
+                }
+                for x in &mut b {
+                    *x = next_u64() as u8;
+                }
+                for sa in [0u16, 1, 3, 7, 8, 9, 15, 63, 64] {
+                    for sb in [0u16, 1, 3, 7, 8, 13, 63, 64] {
+                        for span in [0u16, 1, 5, 8, 17, 64, 128, 256] {
+                            let ma = sa..sa.saturating_add(span);
+                            let nb = sb..sb.saturating_add(span);
+                            assert_eq!(
+                                len_lcp(&a, &ma, &b, &nb),
+                                ref_len_lcp(&a, &ma, &b, &nb),
+                                "mismatch len_a={len_a} len_b={len_b} ma={ma:?} nb={nb:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Exact-match and single-bit-flip sweep across all 256 bit positions on 32-byte keys.
+        let mut base = [0u8; 32];
+        for (i, byte) in base.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(0x37).wrapping_add(0xA5);
+        }
+        for flip_bit in 0u16..256 {
+            let mut other = base;
+            other[(flip_bit >> 3) as usize] ^= 0x80u8 >> (flip_bit & 7);
+            for start in [0u16, 1, 3, 7, 8, 15, 63, 64, 127, 200] {
+                if start <= flip_bit {
+                    assert_eq!(
+                        len_lcp(&base, &(start..256), &other, &(start..256)),
+                        flip_bit - start
+                    );
+                }
+            }
+        }
+
+        // Cross-offset shifted equality check (0xAA shifted by 1 bit == 0x55).
+        let aa = [0xAAu8; 32];
+        let f5 = [0x55u8; 32];
+        assert_eq!(len_lcp(&aa, &(1u16..255), &f5, &(0u16..254)), 254);
+        assert_eq!(len_lcp(&aa, &(3u16..255), &f5, &(0u16..252)), 252);
+    }
+
+    #[test]
+    fn test_node_bits_serialization_roundtrip() {
+        let mut tree = Monotree::<database::MemoryDB, hasher::Blake3>::new("");
+        let mut st = 0xCAFE_BABE_DEAD_BEEFu64;
+        let mut next_hash = || {
+            let mut h = [0u8; HASH_LEN];
+            for chunk in h.chunks_exact_mut(8) {
+                st ^= st >> 12;
+                st ^= st << 25;
+                st ^= st >> 27;
+                let v = st.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                chunk.copy_from_slice(&v.to_be_bytes());
+            }
+            h
+        };
+        let keys: Vec<Hash> = (0..128).map(|_| next_hash()).collect();
+        let leaves: Vec<Hash> = (0..128).map(|_| next_hash()).collect();
+        let root = tree.inserts(None, &keys, &leaves).unwrap();
+        assert!(root.is_some());
+        let hasher = hasher::Blake3::new();
+        for (k, v) in keys.iter().zip(leaves.iter()) {
+            assert_eq!(tree.get(root.as_ref(), k).unwrap(), Some(*v));
+            let proof = tree.get_merkle_proof(root.as_ref(), k).unwrap();
+            assert!(verify_proof(&hasher, root.as_ref(), v, proof.as_ref()));
+        }
+        let empty = tree.removes(root.as_ref(), &keys).unwrap();
+        assert_eq!(empty, None);
     }
 }

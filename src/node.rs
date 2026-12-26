@@ -120,17 +120,28 @@ impl<'a> Node<'a> {
     /// Serialize `Node` into bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         match self {
-            Node::Soft(Some(unit)) => Ok([unit.hash, &unit.bits.to_bytes()?, &[0x00]].concat()),
+            Node::Soft(Some(unit)) => {
+                let mut out = Vec::with_capacity(unit.hash.len() + unit.bits.serialized_len() + 1);
+                out.extend_from_slice(unit.hash);
+                unit.bits.write_bytes(&mut out);
+                out.push(0x00);
+                Ok(out)
+            }
             Node::Hard(Some(lu), Some(ru)) => {
                 let (lu, ru) = if ru.bits.first() { (lu, ru) } else { (ru, lu) };
-                Ok([
-                    lu.hash,
-                    &lu.bits.to_bytes()?,
-                    &ru.bits.to_bytes()?,
-                    ru.hash,
-                    &[0x01],
-                ]
-                .concat())
+                let mut out = Vec::with_capacity(
+                    lu.hash.len()
+                        + lu.bits.serialized_len()
+                        + ru.bits.serialized_len()
+                        + ru.hash.len()
+                        + 1,
+                );
+                out.extend_from_slice(lu.hash);
+                lu.bits.write_bytes(&mut out);
+                ru.bits.write_bytes(&mut out);
+                out.extend_from_slice(ru.hash);
+                out.push(0x01);
+                Ok(out)
             }
             _ => unreachable!("Node::to_bytes()"),
         }
